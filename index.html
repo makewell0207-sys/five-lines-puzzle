@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>五線方塊</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#171b29;color:#f9f2df;font:16px/1.45 system-ui,sans-serif}main{width:min(100%,510px);margin:auto;padding:18px 14px}header{display:flex;justify-content:space-between;align-items:center;gap:12px}h1{margin:0;font-size:clamp(30px,8vw,48px);letter-spacing:.05em}button,select{font:inherit;color:inherit;background:#2c3249;border:1px solid #566081;border-radius:10px;min-height:44px;padding:6px 10px}button:not(:disabled),select{cursor:pointer}button:focus-visible,select:focus-visible{outline:2px solid #fff;outline-offset:2px}.status{display:flex;justify-content:space-between;color:#f4cf92;margin-top:12px}progress{width:100%;accent-color:#e9bd82;height:14px;margin-bottom:8px}#board{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;aspect-ratio:1;background:#0e111c;border:3px solid #0e111c;border-radius:12px;overflow:hidden;touch-action:manipulation}.cell{min-width:0;min-height:0;padding:0;border:0;border-radius:4px;background:#282e42}.tile{background:var(--skin);box-shadow:inset 0 0 0 1px #ffffff46,inset 0 -3px 0 #16203149}.cell.preview{outline:2px solid #fff2b2;outline-offset:-2px}.cell.invalid{outline-color:#ff857c}.cell.cleared{animation:flash .32s ease-out}@keyframes flash{from{background:#fff5ad}to{background:#282e42}}#tray{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}.piece{height:75px;display:grid;place-content:center;touch-action:none;user-select:none;padding:4px}.piece[aria-pressed=true]{border-color:#ffdb99;background:#45405a}.piece:disabled{opacity:.5}.mini{display:grid;gap:2px}.mini span{width:15px;height:13px;border-radius:3px}.hint{color:#ded9ec;margin:10px 0 8px;min-height:24px}footer{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}dialog{width:min(90vw,360px);padding:24px;background:#252a40;color:#fff3d9;border:1px solid #726688;border-radius:16px;text-align:center}dialog::backdrop{background:#10121bd9}dialog h2{margin:0}#next{background:#f0c785;color:#201d2c;font-weight:750}#sample{width:44px;height:44px;border-radius:9px;margin:12px auto}#sample[hidden]{display:none}
+#sample.flip{animation:flip .42s ease-out}@keyframes flip{from{transform:rotateY(85deg);opacity:.35}to{transform:rotateY(0);opacity:1}}@media(prefers-reduced-motion:reduce){#sample.flip{animation:none}}
+</style>
+<main>
+<header><h1>五線方塊</h1><button id="restart" disabled>重玩本關</button></header>
+<div class="status"><span id="stage"></span><strong id="count"></strong></div>
+<progress id="progress" max="5" value="0" aria-label="本關消除進度"></progress>
+<div id="board" aria-label="八乘八棋盤"></div>
+<div id="tray" aria-label="待放方塊"></div>
+<p id="hint" class="hint" role="status">拖方塊入盤，或先選方塊再點格子。</p>
+<div><button id="undo">上一步</button> <button id="remove">拆除一格</button></div><footer><button id="music" aria-pressed="true">音樂：開</button><label>方塊皮膚 <select id="skins"></select></label></footer>
+</main>
+<dialog id="panel">
+<h2 id="title">擺好方塊，消除五條</h2><p id="detail">填滿橫列或直欄即可消除。每次過關都會抽一款方塊皮膚。</p>
+<div id="sample" class="tile" hidden></div><button id="reveal" hidden>翻開皮膚卡</button> <button id="equip" hidden>立刻套用</button> <button id="next">開始第一關</button>
+</dialog>
+<script>
+"use strict";
+const size=8, goal=5;
+const stages=[
+ {name:"晨霧",row:1,mirror:false,transpose:false,gaps:[[0,2,2,2],[2,4,3,1],[2,0,2,1],[3,1,3,1],[4,5,3,1]]},
+ {name:"潮汐",row:0,mirror:true,transpose:true,gaps:[[0,1,3,2],[2,5,2,2],[4,2,3,1]]},
+ {name:"琥珀",row:2,mirror:true,transpose:false,gaps:[[0,1,2,2],[0,3,2,2],[2,2,3,1],[3,3,2,2],[3,5,2,2]]},
+ {name:"星雨",row:1,mirror:false,transpose:true,gaps:[[0,4,2,2],[2,2,2,2],[4,1,4,1],[1,0,2,1],[3,5,2,1]]},
+ {name:"極光",row:3,mirror:false,transpose:false,gaps:[[0,1,3,2],[0,4,2,1],[2,0,2,2],[3,4,3,2],[2,5,2,1],[4,1,3,1]]}
+];
+const palette=[
+ ["奶油藍","#83b9d3"],["草莓霜","linear-gradient(135deg,#f9b6d0,#da5d8e)"],["薄荷糖","repeating-linear-gradient(135deg,#a5edca 0 8px,#54bfa9 8px 16px)"],["日落橘","linear-gradient(145deg,#ffe09e,#e16954)"],["紫星晶","linear-gradient(155deg,#e4caff 12%,#8a63ca 43%,#674f9c 50%,#ba99ef)"],["夜海","radial-gradient(circle at 30% 25%,#94e5f4,#2c649c 46%,#233456)"]
+];
+const reserve=[[[0,0]],[[0,0],[0,1]],[[0,0],[0,1],[0,2]],[[0,0],[1,0],[2,0]],[[0,0],[0,1],[1,0],[1,1]],[[0,0],[1,0],[1,1]],[[0,0],[0,1],[0,2],[1,1]]];
+const get=id=>document.getElementById(id);
+const board=get("board"), tray=get("tray"), panel=get("panel");
+const cells=Array.from({length:64},(_,index)=>{
+ const cell=document.createElement("button");
+ cell.className="cell";
+ cell.dataset.index=index;
+ cell.setAttribute("aria-label","第 "+(Math.floor(index/size)+1)+" 列，第 "+(index%size+1)+" 欄");
+ board.append(cell);
+ return cell;
+});
+let saved={};
+try{saved=JSON.parse(localStorage.getItem("five-lines-skins"))||{};}catch{}
+const owned=new Set([0,...(Array.isArray(saved.owned)?saved.owned.filter(id=>Number.isInteger(id)&&palette[id]):[])]);
+let skin=owned.has(saved.skin)?saved.skin:0;
+let level=0, count=0, phase="intro", filled=[], openings=[], starting=[], hand=[], selected=null, drag=null, flash=[];
+const stock={undo:Number.isSafeInteger(saved.undo)&&saved.undo>0?saved.undo:0,remove:Number.isSafeInteger(saved.remove)&&saved.remove>0?saved.remove:0};
+const hues=[0,75,145,215,280,330];
+let reward=null, cross=false, toolReward, previous=null, removing=false, turn=0;
+const tune=[[72,0],[76,1],[79,2],[76,3],[74,4],[77,5],[81,6],[77,7],[71,8],[74,9],[79,10],[74,11],[72,12],[76,13],[79,14],[84,15]];
+const music=get("music");
+let musicOn=true, audio=null, loop=null, noteTime=0, beat=0;
+function scheduleMusic(){
+ if(noteTime<audio.currentTime)noteTime=audio.currentTime+.025;
+ while(noteTime<audio.currentTime+.22){
+  const [note,index]=tune[beat];
+  playNote(note,noteTime,.25,.045,"triangle");
+  if(index%4===0)playNote([48,50,43,48][index/4],noteTime,.66,.026,"sine");
+  beat=(beat+1)%tune.length;
+  noteTime+=.31;
+ }
+}
+function playNote(note,time,duration,volume,wave){
+ const voice=audio.createOscillator(), gain=audio.createGain();
+ voice.type=wave;
+ voice.frequency.value=440*2**((note-69)/12);
+ gain.gain.setValueAtTime(.0001,time);
+ gain.gain.exponentialRampToValueAtTime(volume,time+.035);
+ gain.gain.exponentialRampToValueAtTime(.0001,time+duration);
+ voice.connect(gain).connect(audio.destination);
+ voice.start(time);
+ voice.stop(time+duration);
+}
+async function startMusic(){
+ if(!musicOn||loop!==null)return;
+ try{
+  const Context=window.AudioContext||window.webkitAudioContext;
+  audio??=new Context();
+  await audio.resume();
+  if(!musicOn||loop!==null)return;
+  noteTime=audio.currentTime+.05;
+  scheduleMusic();
+  loop=setInterval(scheduleMusic,100);
+ }catch{}
+}
+music.onclick=()=>{
+ musicOn=!musicOn;
+ music.textContent=musicOn?"音樂：開":"音樂：關";
+ music.setAttribute("aria-pressed",String(musicOn));
+ if(musicOn)startMusic();
+ else{
+  clearInterval(loop);
+  loop=null;
+  audio?.suspend().catch(()=>{});
+ }
+};
+function pick(items){return items[Math.floor(Math.random()*items.length)];}
+function applySkin(id){
+ skin=id;
+ document.documentElement.style.setProperty("--skin",palette[id][1]);
+ get("skins").innerHTML=[...owned].map(id=>'<option value="'+id+'">'+palette[id][0]+'</option>').join("");
+ get("skins").value=id;
+ try{localStorage.setItem("five-lines-skins",JSON.stringify({owned:[...owned],skin,...stock}));}catch{}
+}
+function setup(stage){
+ const transform=(r,c)=>{
+  if(stage.mirror)c=size-1-c;
+  return stage.transpose?[c,r]:[r,c];
+ };
+ filled=Array(64).fill(false);
+ for(let r=stage.row;r<stage.row+5;r++)for(let c=0;c<size;c++){
+  const [y,x]=transform(r,c);
+  filled[y*size+x]=1+(r+c)%hues.length;
+ }
+ // Remove more of the preset blocks as the stages progress.
+ const gaps = [...stage.gaps];
+ for (let offset = 0; offset <= level; offset++) {
+  const available = Array.from({length:size},(_,col)=>(level!==stages.length-1 || col!==size-1) && !stage.gaps.some(([row,x,w,h])=>
+   offset>=row && offset<row+h && col>=x && col<x+w));
+  let width = Math.min(4, 2 + Math.floor(level / 2));
+  while (width > 0) {
+   const col = available.findIndex((_,i)=>i+width<=size && available.slice(i,i+width).every(Boolean));
+   if (col !== -1) {
+    gaps.unshift([offset,col,width,1]);
+    break;
+   }
+   width--;
+  }
+ }
+ starting=gaps.map(([offset,col,width,height])=>{
+  const holes=[];
+  for(let dy=0;dy<height;dy++)for(let dx=0;dx<width;dx++){
+   const [y,x]=transform(stage.row+offset+dy,col+dx);
+   holes.push([y,x]);
+   filled[y*size+x]=false;
+  }
+  const row=Math.min(...holes.map(p=>p[0])), column=Math.min(...holes.map(p=>p[1]));
+  return {row,column,shape:holes.map(([y,x])=>[y-row,x-column])};
+ });
+ if(level===stages.length-1){
+  // The upper corner offers an optional two-line clear with a vertical domino.
+  for(let c=0;c<size-1;c++)filled[c]=1+c%hues.length;
+  filled[2*size+size-1]=2;
+  starting.splice(1,0,
+   {row:0,column:size-1,shape:[[0,0],[1,0]]},
+   {row:3,column:size-1,shape:Array.from({length:5},(_,row)=>[row,0])});
+ }
+ openings=starting.map(item=>item.shape);
+}
+function refill(){
+ hand=openings.length?openings.splice(0,3):[];
+ while(hand.length<3)hand.push(pick(reserve));
+}
+function valid(shape,r,c){
+ return Boolean(shape)&&shape.every(([y,x])=>r+y>=0&&r+y<size&&c+x>=0&&c+x<size&&!filled[(r+y)*size+c+x]);
+}
+function hasMove(){
+ return hand.some(shape=>shape&&cells.some((_,i)=>valid(shape,Math.floor(i/size),i%size)));
+}
+function render(){
+ get("stage").textContent="第 "+(level+1)+" / "+stages.length+" 關 · "+stages[level].name+(level===stages.length-1?" · 十字消除可得 ★":"");
+ get("count").textContent=count+" / 5 條";
+ get("progress").value=count;
+ get("restart").disabled=phase!=="play";
+ get("undo").disabled=phase!=="play"||!stock.undo||!previous;
+ get("undo").textContent="上一步 ×"+stock.undo;
+ get("remove").disabled=phase!=="play"||!stock.remove||!filled.some(Boolean);
+ get("remove").textContent=(removing?"取消拆除":"拆除一格")+" ×"+stock.remove;
+ get("remove").setAttribute("aria-pressed",String(removing));
+ cells.forEach((cell,i)=>{
+  cell.className="cell"+(filled[i]?" tile":"")+(flash.includes(i)?" cleared":"");
+  cell.disabled=phase!=="play";
+  cell.style.filter=filled[i]?"hue-rotate("+hues[filled[i]-1]+"deg)":"";
+ });
+ tray.innerHTML=hand.map((shape,i)=>{
+  const state=' data-piece="'+i+'" aria-pressed="'+(selected===i)+'"';
+  if(!shape)return '<button class="piece" disabled aria-label="已使用">—</button>';
+  const width=Math.max(...shape.map(point=>point[1]))+1;
+  const height=Math.max(...shape.map(point=>point[0]))+1;
+  return '<button class="piece"'+state+' aria-label="方塊 '+(i+1)+'" '+(phase==="play"?"":"disabled")+'><span class="mini" aria-hidden="true" style="grid-template-columns:repeat('+width+',15px);grid-template-rows:repeat('+height+',13px)">'+shape.map(([y,x])=>'<span class="tile" style="grid-row:'+(y+1)+';grid-column:'+(x+1)+';filter:hue-rotate('+hues[(turn+i)%hues.length]+'deg)"></span>').join("")+'</span></button>';
+ }).join("");
+}
+function start(){
+ if(panel.open)panel.close();
+ setup(stages[level]);
+ phase="play";
+ count=0;
+ cross=false;
+ previous=null;
+ removing=false;
+ turn=0;
+ selected=null;
+ flash=[];
+ refill();
+ get("hint").textContent="拖方塊入盤，或先選方塊再點格子。";
+ render();
+}
+function finish(won){
+ phase=won?"won":"lost";
+ const last=level===stages.length-1;
+ get("title").textContent=won?(last?"五關全破！":"過關！"):"沒有方塊放得下了";
+ get("next").textContent=won?(last?"從第一關再玩":"下一關"):"重試這關";
+ get("sample").hidden=true;
+ get("sample").classList.remove("flip");
+ get("reveal").hidden=!won;
+ get("equip").hidden=true;
+ get("next").hidden=won;
+ reward=null;
+ if(won){
+  const fresh=palette.map((_,id)=>id).filter(id=>!owned.has(id));
+  reward=pick(fresh.length?fresh:[...owned].filter(id=>id!==0));
+  owned.add(reward);
+  toolReward=pick(["undo","remove"]);
+  stock[toolReward]++;
+  applySkin(skin);
+  get("detail").textContent="已消除 "+count+" / 5 條"+(last&&cross?" · ★ 十字消除！":"")+"。翻開看看抽到哪款皮膚。";
+ }else get("detail").textContent="已消除 "+count+" 條。重試不會失去已解鎖的皮膚。";
+ panel.showModal();
+}
+function place(index,r,c){
+ if(phase!=="play"||!valid(hand[index],r,c)){
+  get("hint").textContent="這裡放不下，換個位置試試。";
+  return;
+ }
+ previous={filled:[...filled],hand:[...hand],openings:[...openings],count,cross,turn};
+ const color=1+(turn+index)%hues.length;
+ for(const [y,x] of hand[index])filled[(r+y)*size+c+x]=color;
+ const cleared=new Set();
+ let lines=0, horizontal=false, vertical=false;
+ for(let i=0;i<size;i++){
+  const row=cells.slice(i*size,i*size+size).map(cell=>Number(cell.dataset.index));
+  const column=Array.from({length:size},(_,r)=>r*size+i);
+  for(const line of [row,column])if(line.every(i=>filled[i])){
+   lines++;
+   horizontal ||= line===row;
+   vertical ||= line===column;
+   for(const i of line)cleared.add(i);
+  }
+ }
+ flash=[...cleared];
+ for(const i of flash)filled[i]=false;
+ count+=lines;
+ cross ||= horizontal && vertical;
+ selected=null;
+ hand[index]=null;
+ if(count>=goal)finish(true);
+ else{
+  if(hand.every(shape=>!shape)){
+   turn=(turn+3)%hues.length;
+   refill();
+  }
+  if(!hasMove())finish(false);
+ }
+ get("hint").textContent=lines?"消除了 "+lines+" 條！":"已放好，填滿橫列或直欄就能消除。";
+ render();
+}
+function preview(r,c){
+ for(const cell of cells)cell.classList.remove("preview","invalid");
+ if(selected===null||!hand[selected])return;
+ const shape=hand[selected], ok=valid(shape,r,c);
+ for(const [y,x] of shape){
+  if(r+y<0||r+y>=size||c+x<0||c+x>=size)continue;
+  const cell=cells[(r+y)*size+c+x];
+  cell.classList.add("preview");
+  if(!ok)cell.classList.add("invalid");
+ }
+}
+function position(event){
+ const rect=board.getBoundingClientRect(), unit=(rect.width-6)/size;
+ const x=event.clientX-rect.left-3;
+ const y=event.clientY-rect.top-3-(drag.type==="touch"?unit*.9:0);
+ return [Math.floor(y/unit),Math.floor(x/unit)];
+}
+function select(index){
+ if(phase!=="play"||!hand[index])return;
+ if(removing){removing=false;render();}
+ selected=index;
+ [...tray.children].forEach((button,i)=>button.setAttribute("aria-pressed",String(i===index)));
+ get("hint").textContent="選好方塊了；拖到棋盤，或點它左上角要放的位置。";
+}
+tray.addEventListener("pointerdown",event=>{
+ const piece=event.target.closest("[data-piece]");
+ if(!piece||phase!=="play"||event.button!==0||drag)return;
+ const index=Number(piece.dataset.piece);
+ select(index);
+ drag={id:event.pointerId,type:event.pointerType,x:event.clientX,y:event.clientY,moved:false};
+ tray.setPointerCapture(event.pointerId);
+});
+tray.addEventListener("pointermove",event=>{
+ if(!drag||drag.id!==event.pointerId)return;
+ if(Math.hypot(event.clientX-drag.x,event.clientY-drag.y)>6)drag.moved=true;
+ if(drag.moved)preview(...position(event));
+});
+tray.addEventListener("pointerup",event=>{
+ if(!drag||drag.id!==event.pointerId)return;
+ const [r,c]=position(event), moved=drag.moved||Math.hypot(event.clientX-drag.x,event.clientY-drag.y)>6;
+ drag=null;
+ if(moved&&r>=0&&r<size&&c>=0&&c<size)place(selected,r,c);
+ else preview(-size,-size);
+});
+for(const event of ["pointercancel","lostpointercapture"])tray.addEventListener(event,()=>{
+ if(!drag)return;
+ drag=null;
+ preview(-size,-size);
+});
+tray.addEventListener("click",event=>{
+ const piece=event.target.closest("[data-piece]");
+ if(piece&&event.detail===0)select(Number(piece.dataset.piece));
+});
+board.addEventListener("click",event=>{
+ const i=Number(event.target.dataset.index);
+ if(removing&&Number.isInteger(i)&&filled[i]){
+  filled[i]=false;
+  stock.remove--;
+  removing=false;
+  previous=null;
+  flash=[];
+  applySkin(skin);
+  get("hint").textContent="已拆除一格。";
+  render();
+  return;
+ }
+ if(selected!==null&&Number.isInteger(i))place(selected,Math.floor(i/size),i%size);
+});
+board.addEventListener("pointermove",event=>{
+ const i=Number(event.target.dataset.index);
+ if(!drag&&Number.isInteger(i))preview(Math.floor(i/size),i%size);
+});
+board.addEventListener("pointerleave",()=>{if(!drag)preview(-size,-size);});
+get("undo").onclick=()=>{
+ if(phase!=="play"||!previous||!stock.undo)return;
+ ({filled,hand,openings,count,cross,turn}=previous);
+ previous=null;
+ selected=null;
+ removing=false;
+ flash=[];
+ stock.undo--;
+ applySkin(skin);
+ get("hint").textContent="已退回上一步。";
+ render();
+};
+get("remove").onclick=()=>{
+ if(phase!=="play"||!stock.remove||!filled.some(Boolean))return;
+ removing=!removing;
+ selected=null;
+ get("hint").textContent=removing?"點一格有方塊的位置來拆除。":"已取消拆除。";
+ render();
+};
+function toolLabel(){return toolReward==="undo"?"上一步 ×1":"拆除一格 ×1";}
+get("reveal").onclick=()=>{
+ if(reward===null)return;
+ const sample=get("sample");
+ sample.style.setProperty("--skin",palette[reward][1]);
+ sample.hidden=false;
+ sample.classList.add("flip");
+ get("detail").textContent=palette[reward][0]+" · 道具："+toolLabel()+(level===stages.length-1&&cross?" · ★ 十字消除":"");
+ get("reveal").hidden=true;
+ get("equip").hidden=reward===skin;
+ get("next").hidden=false;
+ if(!get("equip").hidden)get("next").textContent=level===stages.length-1?"保留原樣・再玩":"保留原樣・下一關";
+ get("next").focus();
+};
+get("equip").onclick=()=>{
+ if(reward===null)return;
+ applySkin(reward);
+ get("next").textContent=level===stages.length-1?"從第一關再玩":"下一關";
+ get("equip").hidden=true;
+ get("detail").textContent="已套用「"+palette[reward][0]+"」 · 道具："+toolLabel()+(level===stages.length-1&&cross?" · ★ 十字消除":"");
+ get("next").focus();
+};
+get("next").onclick=()=>{
+ startMusic();
+ if(phase==="won")level=(level+1)%stages.length;
+ start();
+};
+get("restart").onclick=start;
+get("skins").onchange=event=>applySkin(Number(event.target.value));
+panel.addEventListener("cancel",event=>event.preventDefault());
+applySkin(skin);
+setup(stages[0]);
+refill();
+render();
+panel.showModal();
+</script>
+</html>
